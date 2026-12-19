@@ -1,3 +1,21 @@
+> **Fork update — Jev computer use.** This is a public fork of
+> [KenKaiii/Roamies](https://github.com/KenKaiii/Roamies) (AGPL-3.0, same
+> licence) adding **Jev 1.16 as the GUI grounder**: the planner LLM writes
+> the task once as a JSON plan of named targets, then a new `jev_act` tool
+> loops screenshot → Jev bounding box (+ optional yes/no state check in the
+> same call) → click at the box centre, only when Jev's confidence clears
+> the threshold (default 0.6). Below threshold nothing is clicked: the
+> screenshot and a per-step journal go back to the planner to replan.
+> Set your own OpenCode Go key as `ROAMIES_JEV_API_KEY` in the environment
+> Roamies starts with (never committed or logged). Builds are unsigned
+> (no Apple/Tauri signing secrets in a fork; macOS first launch is
+> right-click → Open) and published as
+> [releases of this fork](https://github.com/emilio-n8n/Roamies/releases).
+> Fork changes: `showcase/tauri/sidecar/jev.mjs`, the `jev_act` tool in
+> `tools.mjs`, `test/jev.test.mjs`, `.github/workflows/build-jev.yml`,
+> version suffix `-jev.1`, updater endpoint repointed to this fork.
+> Everything below is the upstream README.
+
 <h1 align="center">Roamies</h1>
 
 <p align="center">
