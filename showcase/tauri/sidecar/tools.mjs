@@ -16,6 +16,7 @@ import { linuxSession, seesPointer } from './platform.mjs';
 import { addCommitment, forgetFact, getCommitment, parseDue, parseRepeat, repeatLabel, updateCommitment } from './store.mjs';
 import { snoozeTarget, snoozeUntil } from './snooze.mjs';
 import { addJob, getJob, jobsText, removeJob, updateJob } from './jobs.mjs';
+import { callJev, decideStep, jevConfig, jevQuestions } from './jev.mjs';
 import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkillFile, saveSkill, screenSkill, skillFiles } from './skills.mjs';
 
 const HOME = os.homedir();
@@ -1063,6 +1064,93 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             lastRead = { win: win.id, app: appName, controls, turn };
             return `In ${appName}: ${done.join(', ') || 'done'}.\nNow showing: ${win.title || appName}\n${controlList(controls, res.texts)}`;
           }
+        },
+      },
+      {
+        // Fork addition: plan once with the planner LLM, then let Jev 1.16
+        // ground each named target on a fresh screenshot and click its
+        // centre. Below the confidence threshold nothing is clicked: the
+        // screenshot and journal come back here for replanning.
+        name: 'jev_act',
+        description: "Fast computer use: you plan the whole task once as named targets, Jev localizes each one on a fresh screenshot and clicks its centre, without you seeing every screen. steps: [{action:'click', target:'the blue Send button'}, {action:'type', target:'the email field', text:'a@b.c'}, {action:'key', key:'return'}, {action:'verify', expect:'the dashboard is shown'}]. target is a plain description of the visible element; expect (optional on any step) is a yes/no state checked in the same Jev call before acting. A step whose confidence is too low is NOT clicked: you get the screenshot and journal back to replan that step (act_in_app or a sharper target). Prefer this for multi-step clicking/typing in a visible app; needs ROAMIES_JEV_API_KEY set. Never pay, send or delete unless asked for exactly that; such clicks still prompt for approval.",
+        parameters: z.object({
+          target: z.string().optional(),
+          steps: z.preprocess((v) => { const x = unjson(v); return x && typeof x === 'object' && !Array.isArray(x) ? [x] : x; }, z.array(z.object({
+            action: z.enum(['click', 'type', 'key', 'verify', 'wait']),
+            target: z.string().optional(), text: z.string().optional(), key: z.string().optional(),
+            expect: z.string().optional(), seconds: z.number().min(0).max(30).optional(),
+          })).min(1, ARRAYS_ONLY).max(40, ARRAYS_ONLY)),
+        }),
+        executionMode: 'sequential',
+        execute: async ({ target = 'front', steps }, ctx) => {
+          if (!allowActions()) throw new Error(actionsOff);
+          const cfg = jevConfig();
+          if (!cfg.apiKey) throw new Error('Jev mode needs your OpenCode Go API key: set ROAMIES_JEV_API_KEY in the environment Roamies starts with (never commit it).');
+          agentChangesScreen();
+          const journal = [];
+          const escalate = (i, reason, shot) => ({
+            content: [
+              { type: 'text', text: `Jev stopped at step ${i + 1}/${steps.length} and did not click. ${reason}\nJournal:\n${journal.join('\n') || '(nothing done yet)'}\nReplan from this screenshot: sharpen the target description, use act_in_app, or ask the user.` },
+              ...(shot ? [shot] : []),
+            ],
+          });
+          for (const [i, step] of steps.entries()) {
+            if (step.action === 'wait') {
+              await new Promise((r) => setTimeout(r, (step.seconds ?? 1) * 1000));
+              journal.push(`${i + 1}. wait ${step.seconds ?? 1}s`);
+              continue;
+            }
+            if (step.action === 'key') {
+              await hands('act', JSON.stringify({ steps: [{ do: 'key', key: step.key || 'return' }] }));
+              journal.push(`${i + 1}. key ${step.key || 'return'}`);
+              continue;
+            }
+            if ((step.action === 'click' || step.action === 'type') && !step.target) {
+              return escalate(i, `Step ${i + 1} (${step.action}) has no target description.`, null);
+            }
+            if (step.action === 'verify' && !step.expect) {
+              return escalate(i, `Step ${i + 1} (verify) has no expect question.`, null);
+            }
+            // Delete, pay, send, sign out: same approval gate as act_in_app.
+            if (step.target && isRiskyClick(step.target)) {
+              if (!(await confirm(`Click "${step.target}"? It could delete, pay, send or sign out.`, ctx))) {
+                throw new Error(`${userName} said no, so I didn't click "${step.target}" (nothing after it ran either).`);
+              }
+            }
+            const shot = await screenshot({ target }, ctx);
+            const image = shot?.content?.find((c) => c.type === 'image');
+            if (!image?.data || !lastShot || lastShot.unmapped) {
+              return escalate(i, 'The screenshot could not be mapped to screen points, so no click is safe.', image ?? null);
+            }
+            const t0 = Date.now();
+            let answers, usage;
+            try {
+              ({ answers, usage } = await callJev(cfg, image.data, jevQuestions(step)));
+            } catch (err) {
+              return escalate(i, String(err?.message ?? err), image);
+            }
+            const ms = Date.now() - t0;
+            const decision = decideStep(step, answers, cfg.threshold);
+            const tokens = usage?.input_tokens ? `, ${usage.input_tokens} tokens` : '';
+            if (!decision.ok) {
+              journal.push(`${i + 1}. ${step.action} "${step.target ?? step.expect}" — escalated (${ms} ms${tokens})`);
+              return escalate(i, decision.reason, image);
+            }
+            if (step.action === 'verify') {
+              journal.push(`${i + 1}. verify "${step.expect}" — yes at ${Math.round(decision.state * 100)}% (${ms} ms${tokens})`);
+              continue;
+            }
+            // Box centre (fractions of the image) → image coords → screen points.
+            const [x, y] = toScreen(lastShot, decision.centre[0] * lastShot.size[0], decision.centre[1] * lastShot.size[1]);
+            const actSteps = [{ do: 'click_at', x, y, global: true }];
+            if (step.action === 'type') actSteps.push({ do: 'type', text: step.text ?? '' });
+            if (step.target && isRiskyClick(step.target)) actSteps[0].confirmed = true;
+            await hands('act', JSON.stringify({ steps: actSteps }));
+            journal.push(`${i + 1}. ${step.action} "${step.target}" — confidence ${decision.confidence.toFixed(2)}, clicked centre ${x},${y} (${ms} ms${tokens})`);
+            // Let the interface settle before the next capture.
+            await new Promise((r) => setTimeout(r, 350));
+          }
+          return `Jev plan done (${steps.length} steps, threshold ${cfg.threshold}).\n${journal.join('\n')}`;
         },
       },
     ] : []),
