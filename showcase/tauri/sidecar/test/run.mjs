@@ -55,7 +55,19 @@ const order = [...FIRST.filter((f) => all.includes(f)), ...all.filter((f) => !FI
 for (const f of order) {
   // Each file gets its own home folder, so no test ever reads or migrates the real ~/.gg or ~/Roamies.
   const data = mkdtempSync(path.join(os.tmpdir(), 'roamies-test-'));
-  const r = spawnSync(process.execPath, [path.join(dir, f)], { stdio: 'inherit', env: { ...process.env, HOME: data, USERPROFILE: data } });
+  const r = spawnSync(process.execPath, [path.join(dir, f)], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, HOME: data, USERPROFILE: data } });
+  process.stdout.write(r.stdout ?? '');
+  process.stderr.write(r.stderr ?? '');
   rmSync(data, { recursive: true, force: true });
-  if (r.status !== 0) { console.error(`\n${f} failed`); process.exit(r.status ?? 1); }
+  if (r.status !== 0) {
+    console.error(`\n${f} failed`);
+    // Surface the failure tail as a GitHub Actions annotation so it is readable
+    // through the checks API even where job logs need authentication.
+    if (process.env.GITHUB_ACTIONS) {
+      const tail = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.slice(-3000);
+      const esc = tail.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+      console.error(`::error title=${f} failed::${esc}`);
+    }
+    process.exit(r.status ?? 1);
+  }
 }
