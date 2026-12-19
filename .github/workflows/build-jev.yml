@@ -1,0 +1,150 @@
+# Fork build (emilio-n8n/Roamies): unsigned installers for macOS (Apple
+# silicon + Intel), Windows and Linux, as downloadable artifacts. The
+# upstream release.yml needs KenKaiii's Apple/Tauri signing secrets, which a
+# fork does not have, so this workflow builds the same bundles without
+# signing or notarization and, on request, publishes them as a public
+# GitHub release of this fork. No secrets are used anywhere here.
+name: Build Jev fork
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish a public release with the built installers'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    tags: ['v*-jev*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-jev-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+            label: macos-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+            label: macos-x64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+            label: windows-x64
+          # Ubuntu 24.04: ONNX Runtime needs glibc 2.38 (same base as upstream).
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb,rpm
+            label: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: showcase/tauri
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: showcase/tauri/sidecar/package-lock.json
+
+      - name: Install sidecar dependencies
+        working-directory: showcase/tauri/sidecar
+        run: npm ci
+
+      - name: Test sidecar (includes the Jev grounding tests)
+        working-directory: showcase/tauri/sidecar
+        run: npm test
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            showcase/tauri/src-tauri -> target
+            showcase/tauri/src-tauri/voice-win -> target
+            showcase/tauri/src-tauri/hands-win -> target
+          key: jev-${{ matrix.target }}
+
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-layer-shell-dev build-essential file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf libfuse2t64 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+
+      # Unsigned: build.sh ad-hoc signs on macOS when no Developer ID exists.
+      # Gatekeeper will ask the user to right-click > Open the first time.
+      - name: Build unsigned bundle
+        env:
+          TAURI_BUNDLES: ${{ matrix.bundles }}
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+        run: ./build.sh release --target ${{ matrix.target }}
+
+      - name: Collect installers
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          B=src-tauri/target/${{ matrix.target }}/release/bundle
+          shopt -s nullglob
+          files=($B/dmg/*.dmg $B/nsis/*-setup.exe $B/appimage/*.AppImage $B/deb/*.deb $B/rpm/*.rpm)
+          [ ${#files[@]} -gt 0 ] || { echo "No installers were built"; ls -R "$B" || true; exit 1; }
+          cp "${files[@]}" "$RUNNER_TEMP/out/"
+          ls -la "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roamies-jev-${{ matrix.label }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    # Publish on a version tag, on manual request, or when the push commit
+    # message carries [jev-release] (the first fork push uses that marker).
+    if: >-
+      inputs.publish_release ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      contains(github.event.head_commit.message, '[jev-release]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish the fork release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(node -p "require('./showcase/tauri/src-tauri/tauri.conf.json').version")
+          TAG="v$VER"
+          ls -la artifacts
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber
+          else
+            gh release create "$TAG" artifacts/* \
+              --title "Roamies $VER — Jev computer use (fork)" \
+              --notes-file .github/release-notes-jev.md
+          fi
+          gh release view "$TAG" --json url -q .url
