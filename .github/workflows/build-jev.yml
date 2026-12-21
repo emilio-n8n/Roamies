@@ -30,7 +30,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # Intel runner cross-compiles the arm64 bundle: GitHub's arm64
+          # macOS pool is capacity-starved (jobs cancelled after ~15 min
+          # queued, Dec 2026), Intel runners are not affected.
+          - os: macos-26-intel
             target: aarch64-apple-darwin
             bundles: app,dmg
             label: macos-arm64
