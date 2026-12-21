@@ -2,7 +2,7 @@
 // The safety rule under test: below threshold, or with a false expected
 // state, the decision is always "do not click". Run: npm test
 import assert from 'node:assert/strict';
-import { callJev, decideStep, jevConfig, jevQuestions, readBox, readNoul } from '../jev.mjs';
+import { callJev, decideStep, JEV_NO_KEY, jevConfig, jevConfigWithFallback, jevQuestions, readBox, readNoul } from '../jev.mjs';
 
 const box = (confidence) => ({ target: { box: { left: 0.4, top: 0.2, right: 0.6, bottom: 0.3 }, confidence } });
 
@@ -84,4 +84,22 @@ assert.equal(jevConfig({}).model, 'jev-1.16');
     /HTTP 401.*bad key/,
   );
 }
+
+// Key resolution: env wins (stored key not even read), else the OpenCode Go
+// key saved in Roamies settings, else empty so the caller raises JEV_NO_KEY.
+// This is what makes jev_act work on a Finder launch, which sees no
+// terminal environment. Fake keys only.
+{
+  let reads = 0;
+  const stored = async () => { reads++; return 'fake-stored-key'; };
+  assert.equal((await jevConfigWithFallback({ ROAMIES_JEV_API_KEY: 'fake-env-key' }, stored)).apiKey, 'fake-env-key');
+  assert.equal(reads, 0, 'env key wins: the stored key is not read');
+  assert.equal((await jevConfigWithFallback({}, stored)).apiKey, 'fake-stored-key', 'no env key: the stored OpenCode Go key is used');
+  assert.equal((await jevConfigWithFallback({}, async () => '')).apiKey, '', 'neither: empty, no crash');
+  assert.equal((await jevConfigWithFallback({}, async () => { throw new Error('NotLoggedInError'); })).apiKey, '', 'nothing stored throws in resolveCredentials: still empty, never a crash');
+  assert.equal((await jevConfigWithFallback({})).apiKey, '', 'no storedKey dep (subagents): empty');
+  assert.match(JEV_NO_KEY, /Model → Accounts → OpenCode Go → Add key/);
+  assert.match(JEV_NO_KEY, /ROAMIES_JEV_API_KEY/);
+}
+
 console.log('jev grounding tests: passed');

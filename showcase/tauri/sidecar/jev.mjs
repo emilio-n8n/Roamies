@@ -14,14 +14,19 @@
 // announcing the misses, against 0.71-0.94 on the easy targets. Hence the
 // default threshold of 0.6.
 //
-// The API key is the user's own, read from the environment, never stored in
-// the repo or logged: ROAMIES_JEV_API_KEY (or OPENCODE_GO_API_KEY /
-// OPENCODE_API_KEY). Optional overrides: ROAMIES_JEV_ENDPOINT,
-// ROAMIES_JEV_MODEL, ROAMIES_JEV_THRESHOLD.
+// The API key is the user's own, never stored in the repo or logged. It
+// comes from the environment (ROAMIES_JEV_API_KEY, or OPENCODE_GO_API_KEY /
+// OPENCODE_API_KEY) or, when no env key is set, from the OpenCode Go key
+// saved in Roamies' own settings (Model > Accounts) -- a Finder launch sees
+// no terminal environment, so the stored key is the normal path there.
+// Optional overrides: ROAMIES_JEV_ENDPOINT, ROAMIES_JEV_MODEL,
+// ROAMIES_JEV_THRESHOLD.
 
 export const JEV_ENDPOINT = 'https://opencode.ai/inference/go/systemone/v1/systemone';
 export const JEV_MODEL = 'jev-1.16';
 export const JEV_THRESHOLD = 0.6;
+
+export const JEV_NO_KEY = 'Jev mode needs your OpenCode Go API key: add it in Roamies settings (Model → Accounts → OpenCode Go → Add key), or set ROAMIES_JEV_API_KEY in the environment Roamies starts with (never commit it).';
 
 export function jevConfig(env = process.env) {
   const apiKey = env.ROAMIES_JEV_API_KEY || env.OPENCODE_GO_API_KEY || env.OPENCODE_API_KEY || '';
@@ -32,6 +37,22 @@ export function jevConfig(env = process.env) {
     model: env.ROAMIES_JEV_MODEL || JEV_MODEL,
     threshold: Number.isFinite(threshold) && threshold > 0 && threshold < 1 ? threshold : JEV_THRESHOLD,
   };
+}
+
+/** jevConfig, plus the stored-key fallback: when the environment carries no
+ *  key, ask `storedKey` (an async () => string, wired to Roamies' saved
+ *  OpenCode Go credential) and use what it returns. Env wins and the stored
+ *  key is not even read then. A storedKey that throws or returns nothing
+ *  leaves apiKey empty, so the caller raises JEV_NO_KEY -- never a crash,
+ *  and the key itself is never logged here. */
+export async function jevConfigWithFallback(env = process.env, storedKey = async () => '') {
+  const cfg = jevConfig(env);
+  if (cfg.apiKey) return cfg;
+  try {
+    const key = await storedKey();
+    if (typeof key === 'string' && key.trim()) cfg.apiKey = key.trim();
+  } catch { /* no stored key: the caller reports JEV_NO_KEY */ }
+  return cfg;
 }
 
 /** The questions for one plan step: a box for the target, and, when the step
@@ -58,7 +79,7 @@ export function jevQuestions(step) {
  *  key travels in the Authorization header only. */
 export async function callJev({ apiKey, endpoint, model }, imageBase64, questions, { fetchImpl = fetch, format = 'jpg' } = {}) {
   if (!apiKey) {
-    throw new Error('Jev mode needs your OpenCode Go API key: set ROAMIES_JEV_API_KEY in the environment Roamies starts with (never commit it).');
+    throw new Error(JEV_NO_KEY);
   }
   const ref = 'img_screen';
   const res = await fetchImpl(endpoint, {

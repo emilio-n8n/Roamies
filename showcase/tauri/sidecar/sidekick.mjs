@@ -694,6 +694,13 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn 
   jobs: { changed: () => { scheduleJobs(); panel(); }, run: (id) => runJob(getJob(id), { now: true }) },
   skills: { changed: () => panel(), used: (s) => { skillsUsed.add(s.slug); } },
   saveAvatarPin: (pin) => { if (pin) config.avatarPin = pin; else delete config.avatarPin; saveConfig(); },
+  // Jev's key: the OpenCode Go credential saved in the panel (Model > Accounts), so jev_act
+  // works on a Finder launch with no ROAMIES_JEV_API_KEY in the environment. '' as the model:
+  // credsFor's default would be the chat model, and getAuthStorageKeys('opencode-go', '')
+  // is ['opencode-go'] either way. Nothing stored throws NotLoggedInError: fail soft to ''.
+  jevKey: async () => {
+    try { return (await credsFor('opencode-go', ''))?.accessToken ?? ''; } catch { return ''; }
+  },
   // web_search's side search runs on the chat's own Anthropic sign-in; other providers use the keyless engines.
   sideSearch: async () => {
     if (config.provider !== 'anthropic') return null;
@@ -812,7 +819,12 @@ function anim(name, args = {}) {
     case 'pointer_drag': return { tool: 'run', variant: 'progress', label: 'dragging', detail: 'the mouse' };
     case 'read_window': return { tool: 'read', variant: 'search', label: 'reading', detail: String(args.target ?? 'front').slice(0, 24) };
     case 'act_in_app': return { tool: 'write', variant: 'edit', label: 'working in', detail: String(args.target ?? 'front').slice(0, 24) };
-    case 'jev_act': return { tool: 'write', variant: 'edit', label: 'working in', detail: String(args.target ?? 'front').slice(0, 24) };
+    case 'jev_act': {
+      // Jev is its own grounder, not generic app work: name it in the tag so the user sees
+      // which engine is localizing and clicking, and on what (first named target of the plan).
+      const first = Array.isArray(args.steps) ? args.steps.find((s) => s && s.target) : null;
+      return { tool: 'write', variant: 'edit', label: 'Jev · locating & clicking', detail: String(first?.target ?? args.target ?? 'the screen').slice(0, 40) };
+    }
     case 'draw': return null; // the drawing is its own thing, not a tool prop
     case 'plan_steps': return null; // drawn as the step trail, not a tool prop
     case 'see_photo': return { tool: 'look', variant: 'window', label: 'looking at', detail: args.url ? host(args.url) : 'a picture' };

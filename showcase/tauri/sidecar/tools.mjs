@@ -16,7 +16,7 @@ import { linuxSession, seesPointer } from './platform.mjs';
 import { addCommitment, forgetFact, getCommitment, parseDue, parseRepeat, repeatLabel, updateCommitment } from './store.mjs';
 import { snoozeTarget, snoozeUntil } from './snooze.mjs';
 import { addJob, getJob, jobsText, removeJob, updateJob } from './jobs.mjs';
-import { callJev, decideStep, jevConfig, jevQuestions } from './jev.mjs';
+import { callJev, decideStep, JEV_NO_KEY, jevConfigWithFallback, jevQuestions } from './jev.mjs';
 import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkillFile, saveSkill, screenSkill, skillFiles } from './skills.mjs';
 
 const HOME = os.homedir();
@@ -347,7 +347,7 @@ export function oneYesNoAtATime(ask) {
   };
 }
 
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, jobs = null, skills = null, saveAvatarPin = () => {} }) {
+export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, jevKey = async () => '', pointScale = () => 'pixels', skipAllow = () => false, jobs = null, skills = null, saveAvatarPin = () => {} }) {
   // Relative paths (and run_command) start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
   const where = workdir === HOME ? "the user's home folder" : `its working folder (${workdir})`;
@@ -1072,7 +1072,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         // centre. Below the confidence threshold nothing is clicked: the
         // screenshot and journal come back here for replanning.
         name: 'jev_act',
-        description: "Fast computer use: you plan the whole task once as named targets, Jev localizes each one on a fresh screenshot and clicks its centre, without you seeing every screen. steps: [{action:'click', target:'the blue Send button'}, {action:'type', target:'the email field', text:'a@b.c'}, {action:'key', key:'return'}, {action:'verify', expect:'the dashboard is shown'}]. target is a plain description of the visible element; expect (optional on any step) is a yes/no state checked in the same Jev call before acting. A step whose confidence is too low is NOT clicked: you get the screenshot and journal back to replan that step (act_in_app or a sharper target). Prefer this for multi-step clicking/typing in a visible app; needs ROAMIES_JEV_API_KEY set. Never pay, send or delete unless asked for exactly that; such clicks still prompt for approval.",
+        description: "Fast computer use: you plan the whole task once as named targets, Jev localizes each one on a fresh screenshot and clicks its centre, without you seeing every screen. steps: [{action:'click', target:'the blue Send button'}, {action:'type', target:'the email field', text:'a@b.c'}, {action:'key', key:'return'}, {action:'verify', expect:'the dashboard is shown'}]. target is a plain description of the visible element; expect (optional on any step) is a yes/no state checked in the same Jev call before acting. A step whose confidence is too low is NOT clicked: you get the screenshot and journal back to replan that step (act_in_app or a sharper target). Prefer this for multi-step clicking/typing in a visible app; needs the user's OpenCode Go key: saved in Roamies settings (Model → Accounts → OpenCode Go → Add key) or set as ROAMIES_JEV_API_KEY. Never pay, send or delete unless asked for exactly that; such clicks still prompt for approval.",
         parameters: z.object({
           target: z.string().optional(),
           steps: z.preprocess((v) => { const x = unjson(v); return x && typeof x === 'object' && !Array.isArray(x) ? [x] : x; }, z.array(z.object({
@@ -1084,8 +1084,10 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         executionMode: 'sequential',
         execute: async ({ target = 'front', steps }, ctx) => {
           if (!allowActions()) throw new Error(actionsOff);
-          const cfg = jevConfig();
-          if (!cfg.apiKey) throw new Error('Jev mode needs your OpenCode Go API key: set ROAMIES_JEV_API_KEY in the environment Roamies starts with (never commit it).');
+          // Env key first; else the OpenCode Go key saved in Roamies settings (jevKey), so a
+          // Finder launch -- which sees no terminal environment -- still works.
+          const cfg = await jevConfigWithFallback(process.env, jevKey);
+          if (!cfg.apiKey) throw new Error(JEV_NO_KEY);
           agentChangesScreen();
           const journal = [];
           const escalate = (i, reason, shot) => ({
